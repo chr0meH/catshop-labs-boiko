@@ -1,0 +1,18 @@
+name: setup-lab
+description: Set up Python and install the app and dev dependencies
+inputs:
+  python-version:
+    description: Python version
+    default: "3.12"
+  workdir:
+    description: Folder with requirements.txt and requirements-dev.txt
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - shell: bash
+      working-directory: ${{ inputs.workdir }}
+      run: pip install -r requirements.txt -r requirements-dev.txt
