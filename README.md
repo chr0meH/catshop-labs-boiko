@@ -1,4 +1,26 @@
-# catshop-labs — your repository for the whole course
+# catshop-labs
+
+The catshop app taken from a laptop to production, lab by lab. The course handout follows below.
+
+## What runs here
+
+- **lab-01 … lab-03**: the app in a container, tests and a reusable build/QA pipeline in GitHub Actions
+- **lab-04**: Terraform on the course server, state in a remote `http` backend (PR #4, waiting for review)
+- **lab-05**: two environments, `integration` and `prod`, from one image
+- **lab-06**: `/metrics`, JSON logs with a request id, scraped by the course platform
+
+How a change gets to production (`.github/workflows/lab-05.yml`):
+
+1. a push to `main` builds the image once and pushes it to GHCR
+2. the tag is turned into a digest once, and only that digest goes further
+3. Terraform applies the front door (`lab-05/edge`), then `integration` (`lab-05/envs/integration`) and checks it answers with that digest
+4. `prod` (`lab-05/envs/prod`) waits for a manual approve, then gets the same digest
+
+Each part has its own Terraform state on the course server. Secrets live in the GitHub Environments `integration` and `prod`, never in the repo. Live at `https://grizik.tech/chr0meH/integration/` and `https://grizik.tech/chr0meH/prod/`.
+
+---
+
+# Course handout: catshop-labs
 
 One repository. One folder per lab. Every lab lands here, so by December this repo *is* your
 portfolio: a commit history that shows an application going from a laptop to production.
