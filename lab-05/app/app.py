@@ -20,14 +20,29 @@ Do not change this file in lab 5. Lab 6 changes it, and that is lab 6.
 """
 import hashlib
 import json
+import logging
 import os
 import socket
 import time
+import uuid
 from pathlib import Path
 
-from flask import Flask, jsonify, request
+import flask.cli
+from flask import Flask, Response, g, jsonify, request
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Histogram,
+    disable_created_metrics,
+    generate_latest,
+)
+from werkzeug.exceptions import HTTPException
 
 app = Flask(__name__)
+
+logging.getLogger("werkzeug").disabled = True
+flask.cli.show_server_banner = lambda *a, **kw: None
 
 # ── what the environment decides ─────────────────────────────────────────────
 # The name of the environment. Deliberately NOT part of the configuration hash
@@ -58,6 +73,21 @@ IMAGE_DIGEST = os.environ.get("IMAGE_DIGEST", "unknown")
 
 DB_RETRIES = int(os.environ.get("DB_RETRIES", "30"))
 COUNTER_FILE = Path(os.environ.get("COUNTER_FILE", "/tmp/visits.txt"))
+
+BUCKETS = (0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 1.0)
+
+disable_created_metrics()
+REGISTRY = CollectorRegistry()
+REQUESTS = Counter("app_requests", "Requests served", ["route", "status"], registry=REGISTRY)
+ERRORS = Counter("app_errors", "Requests that failed", ["route"], registry=REGISTRY)
+LATENCY = Histogram("app_request_seconds", "Request latency", ["route"],
+                    buckets=BUCKETS, registry=REGISTRY)
+
+
+def log(level, msg, **kw):
+    print(json.dumps({"ts": time.time(), "level": level, "msg": msg,
+                      "env": APP_ENV, **kw}), flush=True)
+
 
 CATALOGUE = [
     {"sku": "cat-001", "name": "Marsik", "price": 42.0},
@@ -118,12 +148,12 @@ def init_db():
                     "CREATE TABLE IF NOT EXISTS visits ("
                     "  id serial PRIMARY KEY, at timestamptz DEFAULT now())"
                 )
-            print(f"db ready after {attempt} attempt(s)", flush=True)
+            log("info", "db ready", attempts=attempt)
             return True
         except Exception as exc:  # noqa: BLE001 — any driver error means "not yet"
-            print(f"db not ready ({attempt}/{DB_RETRIES}): {exc}", flush=True)
+            log("warning", "db not ready", attempt=attempt, error=str(exc)[:200])
             time.sleep(1)
-    print("giving up on the database — /visits will answer 503", flush=True)
+    log("error", "giving up on the database, /visits will answer 503")
     return False
 
 
@@ -141,7 +171,45 @@ def bump_file():
     return n
 
 
+@app.before_request
+def request_started():
+    g.rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+    g.start = time.perf_counter()
+    if request.path != "/metrics":
+        log("info", "request started", request_id=g.rid, path=request.path)
+
+
+@app.after_request
+def request_finished(response):
+    response.headers["X-Request-ID"] = g.rid
+    if request.path == "/metrics":
+        return response
+    route = request.url_rule.rule if request.url_rule else "unmatched"
+    took = time.perf_counter() - g.start
+    status = response.status_code
+    REQUESTS.labels(route, str(status)).inc()
+    LATENCY.labels(route).observe(took)
+    if status >= 500:
+        ERRORS.labels(route).inc()
+    log("error" if status >= 500 else "info", "request finished",
+        request_id=g.rid, route=route, status=status, seconds=round(took, 4))
+    return response
+
+
+@app.errorhandler(Exception)
+def on_error(exc):
+    if isinstance(exc, HTTPException):
+        return exc
+    log("error", "unhandled error", request_id=g.rid, error=repr(exc))
+    return jsonify(error="internal error", request_id=g.rid), 500
+
+
 # ── routes ───────────────────────────────────────────────────────────────────
+@app.get("/metrics")
+def metrics():
+    return Response(generate_latest(REGISTRY), content_type=CONTENT_TYPE_LATEST)
+
+
 @app.get("/health")
 def health():
     """Liveness. Says nothing about the database, on purpose."""
@@ -217,15 +285,18 @@ def cats():
     )
 
 
+for rule in app.url_map.iter_rules():
+    if rule.endpoint != "static" and rule.rule != "/metrics":
+        ERRORS.labels(rule.rule)
+ERRORS.labels("unmatched")
+
+
 if __name__ == "__main__":
     if DATABASE_URL:
         init_db()
     port = int(os.environ.get("PORT", "8080"))
-    print(
-        f"catshop up on {port} env={APP_ENV} config={config_hash()} "
-        f"store={'postgres' if DATABASE_URL else COUNTER_FILE}",
-        flush=True,
-    )
+    log("info", "starting", port=port, config_hash=config_hash(),
+        store="postgres" if DATABASE_URL else str(COUNTER_FILE))
     # Threaded, single process. One process is why a counter in memory is a
     # counter, which matters the moment lab 6 adds one.
     app.run(host="0.0.0.0", port=port, threaded=True)
