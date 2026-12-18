@@ -1,0 +1,61 @@
+name: _build-and-test
+
+on:
+  workflow_call:
+    inputs:
+      context:
+        type: string
+        required: true
+      image:
+        type: string
+        required: true
+      python-version:
+        type: string
+        default: "3.12"
+    outputs:
+      digest:
+        description: Digest of the pushed image
+        value: ${{ jobs.build.outputs.digest }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ hashFiles('lab-03/requirements*.txt') }}
+          restore-keys: pip-
+      - uses: ./.github/actions/setup-lab
+        with:
+          python-version: ${{ inputs.python-version }}
+          workdir: ${{ inputs.context }}
+      - working-directory: ${{ inputs.context }}
+        run: python -m pytest tests -q
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          push: true
+          tags: ${{ inputs.image }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

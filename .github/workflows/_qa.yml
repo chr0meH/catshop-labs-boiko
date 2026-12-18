@@ -1,0 +1,33 @@
+name: _qa
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    env:
+      QA_IMAGE: ${{ inputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: docker pull "$QA_IMAGE"
+      - run: docker compose -f lab-03/qa/compose.qa.yaml up -d --wait
+      - uses: ./.github/actions/setup-lab
+        with:
+          workdir: lab-03
+      - run: python -m pytest lab-03/qa -q
+      - if: always()
+        run: docker compose -f lab-03/qa/compose.qa.yaml down -v --timeout 1
